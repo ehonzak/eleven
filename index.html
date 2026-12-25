@@ -22,31 +22,42 @@ button{margin-top:18px;font:inherit;padding:10px 20px;min-height:44px;border:1px
 <noscript><p>This page needs JavaScript to open.</p></noscript>
 <script>
 {
-const PARTS=[["b/a2145a78-0.bin",2000028],["b/a2145a78-1.bin",2000028],["b/a2145a78-2.bin",2000028],["b/a2145a78-3.bin",2000028],["b/a2145a78-4.bin",2000028],["b/a2145a78-5.bin",2000028],["b/a2145a78-6.bin",2000028],["b/a2145a78-7.bin",2000028],["b/a2145a78-8.bin",2000028],["b/a2145a78-9.bin",2000028],["b/a2145a78-10.bin",1136366]],bar=document.getElementById("bar"),say=document.getElementById("say"),again=document.getElementById("again");
+const PARTS=[["b/4730338e-0.bin",1102122],["b/4730338e-1.bin",920324],["b/4730338e-2.bin",957876],["b/4730338e-3.bin",920044],["b/4730338e-4.bin",956712],["b/4730338e-5.bin",950707],["b/4730338e-6.bin",853291],["b/4730338e-7.bin",831016],["b/4730338e-8.bin",941207],["b/4730338e-9.bin",984183],["b/4730338e-10.bin",426260],["b/4730338e-11.bin",1843116],["b/4730338e-12.bin",972912],["b/4730338e-13.bin",938581],["b/4730338e-14.bin",915229],["b/4730338e-15.bin",805739],["b/4730338e-16.bin",686804],["b/4730338e-17.bin",823987],["b/4730338e-18.bin",792593],["b/4730338e-19.bin",848039],["b/4730338e-20.bin",672834],["b/4730338e-21.bin",779325]],bar=document.getElementById("bar"),say=document.getElementById("say"),again=document.getElementById("again");
 const stop=(text,retry)=>{bar.hidden=true;say.textContent=text;again.hidden=!retry};
 again.onclick=()=>location.reload();
 const turned=()=>location.reload();addEventListener("hashchange",turned);
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+// one part: fetch it, give up if nothing arrives for 20 seconds, unlock it
+const get=async(i,lock,tick,again)=>{
+  const [name,size]=PARTS[i],ctl=new AbortController();let timer;const alive=()=>{clearTimeout(timer);timer=setTimeout(()=>ctl.abort(),20000)};alive();
+  try{
+    const r=await fetch(name,{signal:ctl.signal,cache:again?"reload":"default"});
+    if(r.status===404&&!(Date.now()-(new URLSearchParams(location.search).get("v")||0)<60000)){location.replace(`${location.pathname}?v=${Date.now()}${location.hash}`);return new Promise(()=>{})}   // an older copy of this page was cached
+    if(!r.ok)throw new Error("load");
+    const box=new Uint8Array(size),rd=r.body.getReader();let n=0;
+    for(;;){const{done,value}=await rd.read();if(done)break;alive();if(n+value.length>size)throw new Error("load");box.set(value,n);n+=value.length;tick?.(n/size)}
+    if(n!==size)throw new Error("load");
+    try{return new Uint8Array(await crypto.subtle.decrypt({name:"AES-GCM",iv:box.subarray(0,12),additionalData:new TextEncoder().encode(`${i}/${PARTS.length}`)},lock,box.subarray(12)))}catch{throw new Error("key")}
+  }finally{clearTimeout(timer)}};
 const open=async()=>{
   const key=(location.hash.match(/[A-Za-z0-9]{22}/)||[])[0];
   if(!key)return stop("This page is locked. Open it with the full link you were sent.");
   if(!globalThis.crypto?.subtle)return stop("This browser can't open the page. Try a newer one.");
   const raw=Uint8Array.from(atob(key+"=="),c=>c.charCodeAt(0)),lock=await crypto.subtle.importKey("raw",raw,"AES-GCM",false,["decrypt"]);
-  const total=PARTS.reduce((s,p)=>s+p[1],0);let got=0,plain;
-  const load=async([name,size],i)=>{
-    const r=await fetch(name);
-    if(r.status===404&&!location.search){location.replace(`${location.pathname}?v=${Date.now()}${location.hash}`);return new Promise(()=>{})}   // an older copy of this page was cached
-    if(!r.ok)throw new Error("load");
-    const box=new Uint8Array(size),rd=r.body.getReader();let n=0;
-    for(;;){const{done,value}=await rd.read();if(done)break;if(n+value.length>size)throw new Error("load");box.set(value,n);n+=value.length;got+=value.length;const p=Math.round(got/total*100);bar.style.setProperty("--p",p);bar.setAttribute("aria-valuenow",p)}
-    if(n!==size)throw new Error("load");
-    try{return new Uint8Array(await crypto.subtle.decrypt({name:"AES-GCM",iv:box.subarray(0,12),additionalData:new TextEncoder().encode(`${i}/${PARTS.length}`)},lock,box.subarray(12)))}catch{throw new Error("key")}};
-  try{plain=await Promise.all(PARTS.map(load))}
+  let first;const show=p=>{p=Math.round(p*100);bar.style.setProperty("--p",p);bar.setAttribute("aria-valuenow",p)};
+  try{first=await get(0,lock,show)}
   catch(e){return e.message==="key"?stop("This page is locked. The end of the link looks wrong, so check you have all of it."):stop("The page didn't finish loading. Check your connection.",true)}
-  const all=new Uint8Array(plain.reduce((s,p)=>s+p.length,0));let at=0;for(const p of plain){all.set(p,at);at+=p.length}
-  const n=new DataView(all.buffer).getUint32(0),{html,files}=JSON.parse(new TextDecoder().decode(all.subarray(4,4+n)));
-  window.ASSETS={};for(const[f,type,from,len]of files)window.ASSETS[f]=URL.createObjectURL(new Blob([all.subarray(4+n+from,4+n+from+len)],{type}));
+  const n=new DataView(first.buffer).getUint32(0),{html,files}=JSON.parse(new TextDecoder().decode(first.subarray(4,4+n)));
+  // ASSETS: what has arrived. LATER(file): a promise for one still on its way; pass true to have it fetched next.
+  const ASSETS=window.ASSETS={},where=Object.fromEntries(files.map(f=>[f[0],f[2]])),given={},promised={},queue=PARTS.map((_,i)=>i).slice(1);
+  const unpack=(i,bytes)=>{for(const[f,type,part,from,len]of files)if(part===i){ASSETS[f]=URL.createObjectURL(new Blob([bytes.subarray(from,from+len)],{type}));given[f]?.(ASSETS[f])}};
+  window.LATER=(f,now)=>{if(ASSETS[f])return Promise.resolve(ASSETS[f]);const k=now?queue.indexOf(where[f]):-1;if(k>0)queue.unshift(...queue.splice(k,1));return promised[f]??=new Promise(r=>given[f]=r)};
+  unpack(0,first.subarray(4+n));
   removeEventListener("hashchange",turned);
   document.open();document.write(html);document.close();
+  // the rest comes in while the page is already being read; a part that fails is tried again until it works
+  const work=async()=>{while(queue.length){const i=queue.shift();for(let wait=1;;wait=Math.min(wait*2,15)){try{unpack(i,await get(i,lock,null,wait>1));break}catch{await pause(wait*1000)}}}};
+  work();work();
 };
 open();
 }
